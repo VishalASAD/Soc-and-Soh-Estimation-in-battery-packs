@@ -1,0 +1,154 @@
+#include <LiquidCrystal.h>
+#include "DHT.h"
+#include <Adafruit_Sensor.h>
+#include "model_lifetime.h"
+#include "model_health.h"
+
+// ================= LCD Configuration =================
+LiquidCrystal lcd(2, 15, 19, 18, 5, 4); // RS, E, D4, D5, D6, D7
+
+// ================= DHT11 Sensor =================
+#define DHTPIN 23
+#define DHTTYPE DHT11
+DHT dht(DHTPIN, DHTTYPE);
+
+// ================= Voltage Sensor =================
+#define VOLTAGE_SENSOR 32
+float correctionFactor = 1.2;
+float R1 = 30000.0; // 30k ohm
+float R2 = 7500.0;  // 7.5k ohm
+
+// ================= Fire & Buzzer =================
+#define FIRE_SENSOR 22
+#define FIRE_RELAY 21
+#define BUZZER 25
+
+// ================= Other Variables =================
+float vin = 0.0, vout = 0.0, value = 0.0;
+int batteryPercent = 0;
+int temperature = 0;
+int humidity = 0;
+int fireState = 0;
+
+// ================= TinyML Models =================
+Eloquent::ML::Port::LinearRegression lifetimeModel;
+Eloquent::ML::Port::LogisticRegression healthModel;
+
+// ===================================================
+void setup() {
+  Serial.begin(9600);
+  lcd.begin(16, 2);
+  dht.begin();
+
+  lcd.setCursor(0, 0);
+  lcd.print("Battery Monitor");
+  lcd.setCursor(0, 1);
+  lcd.print("IoT + TinyML");
+  delay(3000);
+  lcd.clear();
+
+  pinMode(VOLTAGE_SENSOR, INPUT);
+  pinMode(FIRE_SENSOR, INPUT);
+  pinMode(FIRE_RELAY, OUTPUT);
+  pinMode(BUZZER, OUTPUT);
+
+  digitalWrite(FIRE_RELAY, HIGH);
+  digitalWrite(BUZZER, LOW);
+}
+
+// ===================================================
+void loop() {
+  readVoltage();
+  readTemperature();
+  checkFire();
+
+  // ========== AI PREDICTION ==========
+  float features[] = {vin, (float)temperature, (float)humidity, (float)fireState, (float)batteryPercent};
+
+  float predictedLifetime = lifetimeModel.predict(features);
+  predictedLifetime = constrain(predictedLifetime, 0.0, 5.0);  // Clamp to realistic range
+
+  int predictedClass = (int)healthModel.predict(features);
+
+  String healthLabel;
+  if (predictedClass == 0) healthLabel = "Low";
+  else if (predictedClass == 1) healthLabel = "Med";
+  else healthLabel = "High";
+
+  // ========== LCD DISPLAY ==========
+  lcd.setCursor(0, 0);
+  lcd.print("BV:");
+  lcd.print(vin, 2);
+  lcd.print("V ");
+  lcd.setCursor(8, 0);
+  lcd.print("AI:");
+  lcd.print(healthLabel);
+  lcd.print("    ");
+
+  delay(2000);
+  lcd.setCursor(0, 0);
+  lcd.print("BP:");
+  lcd.print(batteryPercent);
+  lcd.print("%  ");
+
+
+  
+  lcd.setCursor(8, 0);
+  lcd.print("Y:");
+  lcd.print(predictedLifetime, 2);
+  lcd.print("yr ");
+
+  delay(3000);
+}
+
+// ===================================================
+// BATTERY VOLTAGE FUNCTION
+void readVoltage() {
+  value = analogRead(VOLTAGE_SENSOR);
+  vout = (value * 3.3) / 4095.0; // ESP32 ADC
+  vin = vout / (R2 / (R1 + R2));
+  vin += correctionFactor;
+
+  batteryPercent = ((vin / 12.0) * 100.0);
+  batteryPercent = constrain(batteryPercent, 0, 100);
+}
+
+// ===================================================
+// 🌡️ TEMPERATURE & HUMIDITY FUNCTION
+void readTemperature() {
+  temperature = dht.readTemperature();
+  humidity = dht.readHumidity();
+
+  if (isnan(temperature) || isnan(humidity)) return;
+
+  lcd.setCursor(0, 1);
+  lcd.print("T:");
+  lcd.print(temperature);
+  lcd.print((char)223);
+  lcd.print("C ");
+
+  lcd.setCursor(7, 1);
+  lcd.print("H:");
+  lcd.print(humidity);
+  lcd.print("% ");
+}
+
+// ===================================================
+// FIRE SENSOR FUNCTION
+void checkFire() {
+  fireState = digitalRead(FIRE_SENSOR);
+
+  if (fireState == LOW) {  // Fire detected
+    lcd.setCursor(14, 1);
+    lcd.print("FH");
+    digitalWrite(BUZZER, HIGH);
+    delay(300);
+    digitalWrite(BUZZER, LOW);
+    digitalWrite(FIRE_RELAY, LOW);
+  } else {
+    lcd.setCursor(14, 1);
+    lcd.print("FL");
+    digitalWrite(FIRE_RELAY, HIGH);
+    digitalWrite(BUZZER, LOW);
+  }
+}
